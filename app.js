@@ -98,6 +98,7 @@ function switchSection(name) {
     s.classList.toggle('active', s.id === 'section-' + name));
   if (name === 'shipping') loadShipping();
   if (name === 'pulse') refreshPulse();
+  if (name === 'verify') loadVerify();
 }
 
 function setShipTab(tab) {
@@ -722,4 +723,276 @@ async function loadStakes() {
       </div>
       <div class="stake-muted">${fmtTime(s.created_at)} · user ${esc(String(s.user_id).slice(0, 8))}…</div>
     </div>`).join('');
+}
+
+
+// ══════════════════════════════════════════════════════════
+// VERIFY / KYC
+// ══════════════════════════════════════════════════════════
+let verifyTab = 'queue';
+let verifyCache = { pending: [], paid: [], active: [] };
+
+function setVerifyTab(tab) {
+  verifyTab = tab;
+  document.querySelectorAll('#verify-tabs .sub-tab').forEach(t =>
+    t.classList.toggle('active', t.dataset.tab === tab));
+  renderVerify();
+}
+
+async function loadVerify() {
+  const content = document.getElementById('verify-content');
+  if (!content) return;
+  content.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    const [pendingRes, paidRes, activeRes] = await Promise.all([
+      sb.from('kyc_submissions')
+        .select('id, user_id, document_url, status, created_at, admin_legal_name')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true })
+        .limit(80),
+      sb.from('users')
+        .select('id, username, avatar, legal_full_name, kyc_status, kyc_document_url, verification_mp_paid, verification_mp_paid_at, is_verified, verified_until')
+        .eq('verification_mp_paid', true)
+        .order('verification_mp_paid_at', { ascending: false })
+        .limit(80),
+      sb.from('users')
+        .select('id, username, avatar, legal_full_name, is_verified, verified_until, verification_mp_paid, kyc_status')
+        .eq('is_verified', true)
+        .gt('verified_until', new Date().toISOString())
+        .order('verified_until', { ascending: true })
+        .limit(80),
+    ]);
+
+    if (pendingRes.error) throw pendingRes.error;
+    if (paidRes.error) throw paidRes.error;
+    if (activeRes.error) throw activeRes.error;
+
+    const pending = pendingRes.data || [];
+    // Enrich pending with usernames
+    const uids = [...new Set(pending.map(p => p.user_id))];
+    let userMap = {};
+    if (uids.length) {
+      const { data: users } = await sb.from('users')
+        .select('id, username, avatar, verification_mp_paid, verification_mp_paid_at, kyc_status, legal_full_name, is_verified, verified_until')
+        .in('id', uids);
+      (users || []).forEach(u => { userMap[u.id] = u; });
+    }
+    verifyCache.pending = pending.map(p => ({ ...p, user: userMap[p.user_id] || null }));
+    // Paid but badge not active (or expired)
+    verifyCache.paid = (paidRes.data || []).filter(u => {
+      const active = u.is_verified && u.verified_until && new Date(u.verified_until) > new Date();
+      return !active;
+    });
+    verifyCache.active = activeRes.data || [];
+
+    const c1 = document.getElementById('count-kyc-pending');
+    const c2 = document.getElementById('count-verify-paid');
+    if (c1) c1.textContent = verifyCache.pending.length;
+    if (c2) c2.textContent = verifyCache.paid.length;
+
+    renderVerify();
+  } catch (err) {
+    content.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div>${esc(err.message)}</div>`;
+  }
+}
+
+function renderVerify() {
+  const content = document.getElementById('verify-content');
+  if (!content) return;
+
+  if (verifyTab === 'search') {
+    content.innerHTML = `
+      <div class="card form-card">
+        <div class="card-head">Find user</div>
+        <input class="field" id="v-search" placeholder="Username (exact or partial)" onkeydown="if(event.key==='Enter')searchVerifyUser()">
+        <button class="btn btn-primary btn-block" style="margin-top:10px" onclick="searchVerifyUser()">Search</button>
+        <div id="v-search-results" style="margin-top:14px"></div>
+      </div>`;
+    return;
+  }
+
+  if (verifyTab === 'queue') {
+    const rows = verifyCache.pending;
+    if (!rows.length) {
+      content.innerHTML = `<div class="empty"><div class="empty-icon">✓</div>No pending ID reviews</div>`;
+      return;
+    }
+    content.innerHTML = rows.map(row => verifyKycCard(row)).join('');
+    return;
+  }
+
+  if (verifyTab === 'paid') {
+    const rows = verifyCache.paid;
+    if (!rows.length) {
+      content.innerHTML = `<div class="empty"><div class="empty-icon">💳</div>No users waiting with MP paid</div>`;
+      return;
+    }
+    content.innerHTML = rows.map(u => verifyUserCard(u, { showActivate: true })).join('');
+    return;
+  }
+
+  if (verifyTab === 'active') {
+    const rows = verifyCache.active;
+    if (!rows.length) {
+      content.innerHTML = `<div class="empty"><div class="empty-icon">—</div>No active badges</div>`;
+      return;
+    }
+    content.innerHTML = rows.map(u => verifyUserCard(u, { showRevoke: true })).join('');
+  }
+}
+
+function paidPill(u) {
+  if (u?.verification_mp_paid) {
+    return `<span class="badge badge-won">1 MP paid</span>`;
+  }
+  return `<span class="badge badge-pending">MP not paid</span>`;
+}
+
+function verifyKycCard(row) {
+  const u = row.user || {};
+  const uname = u.username || row.user_id?.slice(0, 8) || '—';
+  const doc = row.document_url || u.kyc_document_url || '';
+  const paid = !!u.verification_mp_paid;
+  return `
+  <div class="req-card" id="kyc-${row.id}">
+    <div class="req-top">
+      <div>
+        <div class="req-item">@${esc(uname)}</div>
+        <div class="req-store">${timeAgo(row.created_at)} · KYC pending</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+        ${paidPill(u)}
+        ${paid ? '<span class="badge badge-resolved">Ready to activate</span>' : '<span class="badge badge-closed">Awaiting 1 MP</span>'}
+      </div>
+    </div>
+    <div class="req-section">
+      <div class="req-label">ID document</div>
+      ${doc
+        ? `<a class="kyc-doc-link" href="${esc(doc)}" target="_blank" rel="noopener">Open document ↗</a>
+           <div class="kyc-doc-preview"><img src="${esc(doc)}" alt="ID" onerror="this.parentElement.innerHTML='<span class=stake-muted>Preview unavailable — open link</span>'"></div>`
+        : '<span class="stake-muted">No document URL</span>'}
+    </div>
+    <label class="label">Legal full name (from ID) *</label>
+    <input class="field" id="legal-${row.user_id}" placeholder="Exactly as on the ID">
+    <div class="req-actions" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn btn-primary" style="flex:1;min-width:140px"
+        onclick="approveKyc('${row.user_id}', ${paid ? 'true' : 'false'})">
+        ${paid ? 'Approve + activate badge' : 'Approve KYC only'}
+      </button>
+      <button class="btn btn-danger" style="flex:1;min-width:100px"
+        onclick="rejectKyc('${row.user_id}')">Reject</button>
+      ${paid ? '' : `<button class="btn btn-ghost" style="flex:1;min-width:100px" onclick="activateBadgeOnly('${row.user_id}')">Activate badge only</button>`}
+    </div>
+  </div>`;
+}
+
+function verifyUserCard(u, opts = {}) {
+  const until = u.verified_until ? fmtTime(u.verified_until) : '—';
+  const active = u.is_verified && u.verified_until && new Date(u.verified_until) > new Date();
+  return `
+  <div class="req-card" id="vu-${u.id}">
+    <div class="req-top">
+      <div>
+        <div class="req-item">@${esc(u.username || u.id?.slice(0,8))}</div>
+        <div class="req-store">${esc(u.legal_full_name || 'No legal name yet')} · KYC ${esc(u.kyc_status || '—')}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+        ${paidPill(u)}
+        ${active ? '<span class="badge badge-resolved">Badge active</span>' : '<span class="badge badge-closed">Badge off</span>'}
+      </div>
+    </div>
+    <div class="req-meta">
+      <span>Until ${until}</span>
+      ${u.verification_mp_paid_at ? `<span>Paid ${timeAgo(u.verification_mp_paid_at)}</span>` : ''}
+    </div>
+    ${u.kyc_document_url ? `<a class="kyc-doc-link" href="${esc(u.kyc_document_url)}" target="_blank" rel="noopener">View ID ↗</a>` : ''}
+    <div class="req-actions" style="margin-top:10px">
+      ${opts.showActivate ? `<button class="btn btn-primary" style="flex:1" onclick="activateBadgeOnly('${u.id}')">Activate 30 days</button>` : ''}
+      ${opts.showRevoke ? `<button class="btn btn-danger" style="flex:1" onclick="revokeBadge('${u.id}')">Deactivate</button>` : ''}
+      ${!opts.showActivate && !opts.showRevoke ? `
+        <button class="btn btn-primary" style="flex:1" onclick="activateBadgeOnly('${u.id}')">Activate</button>
+        <button class="btn btn-danger" style="flex:1" onclick="revokeBadge('${u.id}')">Deactivate</button>
+      ` : ''}
+    </div>
+  </div>`;
+}
+
+async function approveKyc(userId, activate) {
+  const input = document.getElementById('legal-' + userId);
+  const name = (input?.value || '').trim();
+  if (!name) { toast('Enter legal full name from the ID', 'error'); return; }
+  if (!confirm(activate
+    ? `Approve KYC for:\n${name}\n\nand activate verification badge for 30 days?`
+    : `Approve KYC for:\n${name}\n\n(Badge not activated — user still needs 1 MP / manual activate)`)) return;
+
+  try {
+    const { data, error } = await sb.rpc('admin_approve_kyc', {
+      p_user_id: userId,
+      p_legal_full_name: name,
+      p_activate_badge: !!activate,
+      p_days: 30,
+    });
+    if (error) throw error;
+    toast(activate ? 'KYC approved · badge active 30 days' : 'KYC approved');
+    loadVerify();
+  } catch (err) {
+    toast(err.message || 'Approve failed', 'error');
+  }
+}
+
+async function rejectKyc(userId) {
+  const reason = prompt('Rejection reason (shown to user):', 'Document unclear — please resubmit');
+  if (reason === null) return;
+  try {
+    const { error } = await sb.rpc('admin_reject_kyc', {
+      p_user_id: userId,
+      p_reason: reason || null,
+    });
+    if (error) throw error;
+    toast('KYC rejected');
+    loadVerify();
+  } catch (err) {
+    toast(err.message || 'Reject failed', 'error');
+  }
+}
+
+async function activateBadgeOnly(userId) {
+  if (!confirm('Activate verification badge for 30 days?')) return;
+  try {
+    const { error } = await sb.rpc('admin_grant_verification', {
+      p_user_id: userId,
+      p_days: 30,
+    });
+    if (error) throw error;
+    toast('Badge activated · 30 days');
+    loadVerify();
+  } catch (err) {
+    toast(err.message || 'Activate failed', 'error');
+  }
+}
+
+async function revokeBadge(userId) {
+  if (!confirm('Deactivate verification badge now?')) return;
+  try {
+    const { error } = await sb.rpc('admin_revoke_verification', { p_user_id: userId });
+    if (error) throw error;
+    toast('Badge deactivated');
+    loadVerify();
+  } catch (err) {
+    toast(err.message || 'Revoke failed', 'error');
+  }
+}
+
+async function searchVerifyUser() {
+  const q = (document.getElementById('v-search')?.value || '').trim().replace(/^@/, '');
+  const box = document.getElementById('v-search-results');
+  if (!q) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="loading">Searching…</div>';
+  const { data, error } = await sb.from('users')
+    .select('id, username, avatar, legal_full_name, kyc_status, kyc_document_url, verification_mp_paid, verification_mp_paid_at, is_verified, verified_until')
+    .ilike('username', '%' + q + '%')
+    .limit(20);
+  if (error) { box.innerHTML = `<div class="empty">${esc(error.message)}</div>`; return; }
+  if (!data?.length) { box.innerHTML = '<div class="empty">No users</div>'; return; }
+  box.innerHTML = data.map(u => verifyUserCard(u, {})).join('');
 }
