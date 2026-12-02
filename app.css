@@ -236,3 +236,18 @@ main { padding: 12px 14px calc(24px + var(--safe-b)); max-width: 720px; margin: 
   background: none; border: none; color: #a78bfa; font-size: 12px; font-weight: 700;
   cursor: pointer; padding: 0;
 }
+
+/* KYC / Verify */
+.kyc-doc-link {
+  display: inline-block; font-size: 13px; font-weight: 700; color: #a78bfa;
+  margin-bottom: 8px; text-decoration: none;
+}
+.kyc-doc-preview {
+  margin-top: 8px; border-radius: 12px; overflow: hidden;
+  background: var(--bg); border: 1px solid var(--border); max-height: 220px;
+}
+.kyc-doc-preview img {
+  width: 100%; max-height: 220px; object-fit: contain; display: block; background: #000;
+}
+.section-tabs { flex-wrap: wrap; }
+.section-tab { min-width: calc(33.33% - 6px); }
