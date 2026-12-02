@@ -25,6 +25,7 @@
 <div class="section-tabs" id="section-tabs">
   <button class="section-tab active" data-section="shipping" onclick="switchSection('shipping')">📦 Shipping</button>
   <button class="section-tab" data-section="pulse" onclick="switchSection('pulse')">◎ Pulse</button>
+  <button class="section-tab" data-section="verify" onclick="switchSection('verify')">✓ Verify</button>
 </div>
 
 <main id="main">
@@ -158,6 +159,24 @@
       </div>
       <div id="stakes-list"><div class="loading">Loading…</div></div>
     </div>
+  </div>
+
+
+  <!-- ═══════════════ VERIFY / KYC ═══════════════ -->
+  <div id="section-verify" class="section">
+    <div class="sub-tabs" id="verify-tabs">
+      <button class="sub-tab active" data-tab="queue" onclick="setVerifyTab('queue')">
+        KYC queue <span class="count" id="count-kyc-pending">0</span>
+      </button>
+      <button class="sub-tab" data-tab="paid" onclick="setVerifyTab('paid')">
+        Paid · not active <span class="count" id="count-verify-paid">0</span>
+      </button>
+      <button class="sub-tab" data-tab="active" onclick="setVerifyTab('active')">
+        Active badges
+      </button>
+      <button class="sub-tab" data-tab="search" onclick="setVerifyTab('search')">Search</button>
+    </div>
+    <div id="verify-content"><div class="loading">Loading…</div></div>
   </div>
 
 </main>
