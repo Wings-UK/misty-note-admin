@@ -1041,16 +1041,19 @@ async function anCount(table, filtersFn) {
 async function anSumTx(types, sinceISO) {
   try {
     let q = sb.from('wallet_transactions')
-      .select('amount, type, created_at, status')
+      .select('*')
       .gte('created_at', sinceISO)
+      .order('created_at', { ascending: false })
       .limit(5000);
     if (types && types.length) q = q.in('type', types);
     const { data, error } = await q;
     if (error) throw error;
     let sum = 0;
     (data || []).forEach(function(r) {
-      if (r.status && r.status !== 'completed' && r.status !== 'success') return;
-      sum += Number(r.amount) || 0;
+      const st = String(r.status || 'completed').toLowerCase();
+      if (st === 'failed' || st === 'cancelled' || st === 'canceled' || st === 'rejected') return;
+      const amt = Number(r.amount != null ? r.amount : (r.points != null ? r.points : r.value)) || 0;
+      sum += Math.abs(amt);
     });
     return { sum: sum, rows: data || [] };
   } catch (e) {
@@ -1127,10 +1130,35 @@ async function loadAnalytics() {
   let postsN = postsPeriod;
   if (postsN === null) postsN = await anCount('feed_posts', function(q) { return q.gte('created_at', since); });
 
-  const giftTx = await anSumTx(['gift', 'paid_chat', 'paid_chat_unlock', 'verification', 'buy'], since);
-  const paidChatTx = await anSumTx(['paid_chat', 'paid_chat_unlock'], since);
-  const verifyTx = await anSumTx(['verification'], since);
-  const buyTx = await anSumTx(['buy'], since);
+  // Wallet analytics via security-definer RPC (reads all txns despite RLS)
+  let walletAn = null;
+  try {
+    const { data, error } = await sb.rpc('admin_wallet_analytics', { p_days: days });
+    if (error) throw error;
+    walletAn = data;
+  } catch (e) {
+    console.warn('[an] admin_wallet_analytics', e.message || e);
+  }
+
+  // Fallback client-side sum if RPC missing
+  let giftTx = { sum: 0, rows: [] };
+  let paidChatTx = { sum: 0, rows: [] };
+  let verifyTx = { sum: 0, rows: [] };
+  let buyTx = { sum: 0, rows: [] };
+  if (walletAn) {
+    giftTx = { sum: Number(walletAn.gift) || 0, rows: [] };
+    paidChatTx = { sum: Number(walletAn.paid_chat) || 0, rows: [] };
+    verifyTx = { sum: Number(walletAn.verification) || 0, rows: [] };
+    buyTx = { sum: Number(walletAn.buy) || 0, rows: [] };
+    // include other in total display
+    giftTx.sumTotal = Number(walletAn.total_volume) || 0;
+  } else {
+    giftTx = await anSumTx(null, since); // all types
+    paidChatTx = await anSumTx(['paid_chat', 'paid_chat_unlock'], since);
+    verifyTx = await anSumTx(['verification'], since);
+    buyTx = await anSumTx(['buy'], since);
+    giftTx.sumTotal = giftTx.sum;
+  }
 
   // User growth series
   let userRows = [];
@@ -1140,9 +1168,19 @@ async function loadAnalytics() {
   } catch (e) {}
   const userSeries = anBucketByDay(userRows, Math.min(days, 30), null);
 
-  // Wallet series from giftTx.rows combined
-  const allMoneyRows = [].concat(giftTx.rows || []);
-  const moneySeries = anBucketByDay(allMoneyRows, Math.min(days, 30), 'amount');
+  // Wallet series
+  let moneySeries;
+  if (walletAn && Array.isArray(walletAn.series)) {
+    moneySeries = {
+      labels: walletAn.series.map(function(s) {
+        const d = new Date(s.date + 'T12:00:00Z');
+        return days <= 7 ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : d.getUTCDate();
+      }),
+      values: walletAn.series.map(function(s) { return Number(s.value) || 0; }),
+    };
+  } else {
+    moneySeries = anBucketByDay(giftTx.rows || [], Math.min(days, 30), 'amount');
+  }
 
   // Ops counts
   const kycPending = await anCount('users', function(q) { return q.eq('kyc_status', 'pending'); });
@@ -1160,7 +1198,7 @@ async function loadAnalytics() {
       { label: 'Total users', value: usersTotal, delta: (usersToday != null ? ('+' + usersToday + ' today') : '—'), cls: 'up' },
       { label: 'New · ' + days + 'd', value: usersPeriod, delta: 'signups', cls: 'flat' },
       { label: 'Verified live', value: verifiedActive, delta: 'active badges', cls: 'up' },
-      { label: 'Wallet volume', value: giftTx.sum, delta: days + 'd movement', cls: 'flat', money: true },
+      { label: 'Wallet volume', value: (giftTx.sumTotal != null ? giftTx.sumTotal : giftTx.sum), delta: (walletAn && walletAn.txn_count != null ? (walletAn.txn_count + ' txns') : (days + 'd movement')), cls: 'flat', money: true },
     ];
     kpi.innerHTML = cards.map(function(c) {
       const val = c.money ? fmtMP(c.value) : (c.value == null ? '—' : fmtNum(c.value));
@@ -1220,9 +1258,10 @@ async function loadAnalytics() {
   if (moneyEl) {
     const parts = [
       { name: 'Top-ups (buy)', val: buyTx.sum },
-      { name: 'P2P gifts', val: (giftTx.rows || []).filter(function(r) { return r.type === 'gift'; }).reduce(function(a, r) { return a + (Number(r.amount) || 0); }, 0) },
+      { name: 'P2P gifts / transfers', val: giftTx.sum },
       { name: 'Verification fees', val: verifyTx.sum },
       { name: 'Paid chat + unlocks', val: paidChatTx.sum },
+      { name: 'Other movement', val: walletAn ? (Number(walletAn.other) || 0) : 0 },
     ];
     const max = Math.max.apply(null, parts.map(function(p) { return p.val; }).concat([0.0001]));
     moneyEl.innerHTML = parts.map(function(p) {
@@ -1251,20 +1290,30 @@ async function loadAnalytics() {
       '</div>';
   }
 
-  // Recent txns
+  // Recent txns (RPC first — bypasses RLS)
   const txnEl = document.getElementById('an-txns');
   if (txnEl) {
     try {
-      const { data: txns } = await sb.from('wallet_transactions')
-        .select('amount, type, note, created_at, status, from_user_id, to_user_id')
-        .order('created_at', { ascending: false })
-        .limit(12);
+      let txns = null;
+      try {
+        const { data, error } = await sb.rpc('admin_wallet_recent', { p_limit: 15 });
+        if (!error) txns = data;
+      } catch (e) {}
+      if (!txns) {
+        const { data } = await sb.from('wallet_transactions')
+          .select('amount, points, type, note, created_at, status')
+          .order('created_at', { ascending: false })
+          .limit(12);
+        txns = data;
+      }
       if (!txns || !txns.length) {
-        txnEl.innerHTML = '<div class="an-empty">No wallet activity yet</div>';
+        txnEl.innerHTML = '<div class="an-empty">No wallet activity yet' +
+          (walletAn && walletAn.sample_types ? '<br><span style="font-size:11px">RPC types seen: ' + esc(JSON.stringify(walletAn.sample_types)) + '</span>' : '') +
+          '</div>';
       } else {
-        txnEl.innerHTML = txns.map(function(t) {
+        txnEl.innerHTML = (Array.isArray(txns) ? txns : []).map(function(t) {
           const typ = t.type || 'tx';
-          const amt = Number(t.amount) || 0;
+          const amt = Number(t.amount != null ? t.amount : t.points) || 0;
           const when = t.created_at ? new Date(t.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
           return (
             '<div class="an-txn">' +
