@@ -96,6 +96,7 @@ function switchSection(name) {
     t.classList.toggle('active', t.dataset.section === name));
   document.querySelectorAll('.section').forEach(s =>
     s.classList.toggle('active', s.id === 'section-' + name));
+  if (name === 'analytics') loadAnalytics();
   if (name === 'shipping') loadShipping();
   if (name === 'pulse') refreshPulse();
   if (name === 'verify') loadVerify();
@@ -996,3 +997,294 @@ async function searchVerifyUser() {
   if (!data?.length) { box.innerHTML = '<div class="empty">No users</div>'; return; }
   box.innerHTML = data.map(u => verifyUserCard(u, {})).join('');
 }
+
+
+// ══════════════════════════════════════════════════════════
+// ANALYTICS DASHBOARD
+// ══════════════════════════════════════════════════════════
+function anDays() {
+  const el = document.getElementById('an-range');
+  return parseInt(el && el.value ? el.value : '7', 10) || 7;
+}
+function anSinceISO(days) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - (days - 1));
+  return d.toISOString();
+}
+function anTodayStartISO() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.toISOString();
+}
+function fmtNum(n) {
+  n = Number(n) || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+  return n.toLocaleString('en-NG', { maximumFractionDigits: 2 });
+}
+function fmtMP(n) {
+  return 'MP ' + (Number(n) || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 });
+}
+async function anCount(table, filtersFn) {
+  try {
+    let q = sb.from(table).select('*', { count: 'exact', head: true });
+    if (typeof filtersFn === 'function') q = filtersFn(q) || q;
+    const { count, error } = await q;
+    if (error) throw error;
+    return count || 0;
+  } catch (e) {
+    console.warn('[an]', table, e.message || e);
+    return null;
+  }
+}
+async function anSumTx(types, sinceISO) {
+  try {
+    let q = sb.from('wallet_transactions')
+      .select('amount, type, created_at, status')
+      .gte('created_at', sinceISO)
+      .limit(5000);
+    if (types && types.length) q = q.in('type', types);
+    const { data, error } = await q;
+    if (error) throw error;
+    let sum = 0;
+    (data || []).forEach(function(r) {
+      if (r.status && r.status !== 'completed' && r.status !== 'success') return;
+      sum += Number(r.amount) || 0;
+    });
+    return { sum: sum, rows: data || [] };
+  } catch (e) {
+    console.warn('[an] tx', e.message || e);
+    return { sum: 0, rows: [] };
+  }
+}
+function anBucketByDay(rows, days, amountKey) {
+  const buckets = [];
+  const labels = [];
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(now.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    labels.push(days <= 7 ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : d.getDate());
+    buckets.push({ key: key, value: 0 });
+  }
+  const map = {};
+  buckets.forEach(function(b) { map[b.key] = b; });
+  (rows || []).forEach(function(r) {
+    const k = String(r.created_at || '').slice(0, 10);
+    if (map[k]) map[k].value += amountKey ? (Number(r[amountKey]) || 0) : 1;
+  });
+  return { labels: labels, values: buckets.map(function(b) { return b.value; }) };
+}
+function renderAnBars(el, series) {
+  if (!el) return;
+  const vals = series.values || [];
+  const max = Math.max.apply(null, vals.concat([0.0001]));
+  el.innerHTML =
+    '<div class="an-bars">' +
+      vals.map(function(v) {
+        const h = Math.max(4, Math.round((v / max) * 88));
+        return '<div class="an-bar" style="height:' + h + 'px" title="' + v + '"></div>';
+      }).join('') +
+    '</div>' +
+    '<div class="an-bar-labels">' +
+      '<span>' + (series.labels[0] || '') + '</span>' +
+      '<span>' + (series.labels[series.labels.length - 1] || '') + '</span>' +
+    '</div>';
+}
+
+async function loadAnalytics() {
+  const days = anDays();
+  const since = anSinceISO(days);
+  const today = anTodayStartISO();
+  const updated = document.getElementById('an-updated');
+  if (updated) updated.textContent = 'Refreshing · last ' + days + ' day' + (days > 1 ? 's' : '');
+
+  // Parallel-ish batches
+  const [
+    usersTotal,
+    usersPeriod,
+    usersToday,
+    verifiedActive,
+    postsPeriod,
+    msgsPeriod,
+    predsOpen,
+    stakesPending,
+  ] = await Promise.all([
+    anCount('users'),
+    anCount('users', function(q) { return q.gte('created_at', since); }),
+    anCount('users', function(q) { return q.gte('created_at', today); }),
+    anCount('users', function(q) { return q.eq('is_verified', true).gt('verified_until', new Date().toISOString()); }),
+    anCount('posts', function(q) { return q.gte('created_at', since); }),
+    anCount('messages', function(q) { return q.gte('created_at', since); }),
+    anCount('predictions', function(q) { return q.eq('status', 'open'); }),
+    anCount('prediction_stakes', function(q) { return q.eq('status', 'pending'); }),
+  ]);
+
+  // Fallback table names for posts
+  let postsN = postsPeriod;
+  if (postsN === null) postsN = await anCount('feed_posts', function(q) { return q.gte('created_at', since); });
+
+  const giftTx = await anSumTx(['gift', 'paid_chat', 'paid_chat_unlock', 'verification', 'buy'], since);
+  const paidChatTx = await anSumTx(['paid_chat', 'paid_chat_unlock'], since);
+  const verifyTx = await anSumTx(['verification'], since);
+  const buyTx = await anSumTx(['buy'], since);
+
+  // User growth series
+  let userRows = [];
+  try {
+    const { data } = await sb.from('users').select('created_at').gte('created_at', since).limit(5000);
+    userRows = data || [];
+  } catch (e) {}
+  const userSeries = anBucketByDay(userRows, Math.min(days, 30), null);
+
+  // Wallet series from giftTx.rows combined
+  const allMoneyRows = [].concat(giftTx.rows || []);
+  const moneySeries = anBucketByDay(allMoneyRows, Math.min(days, 30), 'amount');
+
+  // Ops counts
+  const kycPending = await anCount('users', function(q) { return q.eq('kyc_status', 'pending'); });
+  let shipPending = null;
+  try {
+    // try common shipping tables
+    shipPending = await anCount('shipping_requests', function(q) { return q.eq('status', 'pending'); });
+    if (shipPending === null) shipPending = await anCount('orders', function(q) { return q.in('status', ['pending', 'paid', 'processing']); });
+  } catch (e) {}
+
+  // KPI grid
+  const kpi = document.getElementById('an-kpi-grid');
+  if (kpi) {
+    const cards = [
+      { label: 'Total users', value: usersTotal, delta: (usersToday != null ? ('+' + usersToday + ' today') : '—'), cls: 'up' },
+      { label: 'New · ' + days + 'd', value: usersPeriod, delta: 'signups', cls: 'flat' },
+      { label: 'Verified live', value: verifiedActive, delta: 'active badges', cls: 'up' },
+      { label: 'Wallet volume', value: giftTx.sum, delta: days + 'd movement', cls: 'flat', money: true },
+    ];
+    kpi.innerHTML = cards.map(function(c) {
+      const val = c.money ? fmtMP(c.value) : (c.value == null ? '—' : fmtNum(c.value));
+      return (
+        '<div class="an-kpi">' +
+          '<div class="an-kpi-label">' + c.label + '</div>' +
+          '<div class="an-kpi-value">' + val + '</div>' +
+          '<div class="an-kpi-delta ' + c.cls + '">' + c.delta + '</div>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  renderAnBars(document.getElementById('an-chart-users'), userSeries);
+  renderAnBars(document.getElementById('an-chart-wallet'), moneySeries);
+
+  // Pulse health
+  const pulseEl = document.getElementById('an-pulse-health');
+  if (pulseEl) {
+    let stakeVol = 0;
+    try {
+      const { data: stakes } = await sb.from('prediction_stakes')
+        .select('amount, stake_amount, created_at, status')
+        .gte('created_at', since)
+        .limit(5000);
+      (stakes || []).forEach(function(s) {
+        stakeVol += Number(s.amount != null ? s.amount : s.stake_amount) || 0;
+      });
+    } catch (e) {}
+    const rows = [
+      ['Open markets', predsOpen],
+      ['Pending stakes', stakesPending],
+      ['Stake volume (' + days + 'd)', stakeVol != null ? fmtMP(stakeVol) : '—'],
+    ];
+    pulseEl.innerHTML = rows.map(function(r) {
+      return '<div class="an-metric-row"><span class="an-metric-name">' + r[0] + '</span><span class="an-metric-val">' +
+        (r[1] == null ? '—' : r[1]) + '</span></div>';
+    }).join('');
+  }
+
+  // Engagement
+  const eng = document.getElementById('an-engagement');
+  if (eng) {
+    const rows = [
+      ['Posts published', postsN],
+      ['Messages sent', msgsPeriod],
+      ['Paid chat volume', fmtMP(paidChatTx.sum)],
+    ];
+    eng.innerHTML = rows.map(function(r) {
+      return '<div class="an-metric-row"><span class="an-metric-name">' + r[0] + '</span><span class="an-metric-val">' +
+        (r[1] == null ? '—' : (typeof r[1] === 'number' ? fmtNum(r[1]) : r[1])) + '</span></div>';
+    }).join('');
+  }
+
+  // Money breakdown
+  const moneyEl = document.getElementById('an-money');
+  if (moneyEl) {
+    const parts = [
+      { name: 'Top-ups (buy)', val: buyTx.sum },
+      { name: 'P2P gifts', val: (giftTx.rows || []).filter(function(r) { return r.type === 'gift'; }).reduce(function(a, r) { return a + (Number(r.amount) || 0); }, 0) },
+      { name: 'Verification fees', val: verifyTx.sum },
+      { name: 'Paid chat + unlocks', val: paidChatTx.sum },
+    ];
+    const max = Math.max.apply(null, parts.map(function(p) { return p.val; }).concat([0.0001]));
+    moneyEl.innerHTML = parts.map(function(p) {
+      const pct = Math.round((p.val / max) * 100);
+      return (
+        '<div class="an-metric-row" style="flex-direction:column;align-items:stretch">' +
+          '<div style="display:flex;justify-content:space-between;width:100%">' +
+            '<span class="an-metric-name">' + p.name + '</span>' +
+            '<span class="an-metric-val">' + fmtMP(p.val) + '</span>' +
+          '</div>' +
+          '<div class="an-metric-bar-track"><div class="an-metric-bar-fill" style="width:' + pct + '%"></div></div>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  // Ops
+  const ops = document.getElementById('an-ops');
+  if (ops) {
+    ops.innerHTML =
+      '<div class="an-ops-grid">' +
+        '<div class="an-ops-tile warn"><div class="n">' + (kycPending == null ? '—' : kycPending) + '</div><div class="l">KYC pending</div></div>' +
+        '<div class="an-ops-tile hot"><div class="n">' + (shipPending == null ? '—' : shipPending) + '</div><div class="l">Ship queue</div></div>' +
+        '<div class="an-ops-tile ok"><div class="n">' + (predsOpen == null ? '—' : predsOpen) + '</div><div class="l">Live Pulse</div></div>' +
+        '<div class="an-ops-tile"><div class="n">' + (stakesPending == null ? '—' : stakesPending) + '</div><div class="l">Open stakes</div></div>' +
+      '</div>';
+  }
+
+  // Recent txns
+  const txnEl = document.getElementById('an-txns');
+  if (txnEl) {
+    try {
+      const { data: txns } = await sb.from('wallet_transactions')
+        .select('amount, type, note, created_at, status, from_user_id, to_user_id')
+        .order('created_at', { ascending: false })
+        .limit(12);
+      if (!txns || !txns.length) {
+        txnEl.innerHTML = '<div class="an-empty">No wallet activity yet</div>';
+      } else {
+        txnEl.innerHTML = txns.map(function(t) {
+          const typ = t.type || 'tx';
+          const amt = Number(t.amount) || 0;
+          const when = t.created_at ? new Date(t.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+          return (
+            '<div class="an-txn">' +
+              '<div class="an-txn-left">' +
+                '<div class="an-txn-type">' + esc(typ) + '</div>' +
+                '<div class="an-txn-meta">' + esc(when) + (t.note ? ' · ' + esc(String(t.note).slice(0, 40)) : '') + '</div>' +
+              '</div>' +
+              '<div class="an-txn-amt">' + fmtMP(amt) + '</div>' +
+            '</div>'
+          );
+        }).join('');
+      }
+    } catch (e) {
+      txnEl.innerHTML = '<div class="an-empty">Wallet feed unavailable</div>';
+    }
+  }
+
+  if (updated) {
+    updated.textContent = 'Updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) +
+      ' · range ' + days + 'd';
+  }
+}
+
