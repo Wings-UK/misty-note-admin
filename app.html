@@ -23,15 +23,80 @@
 
 <!-- Section switcher (Shipping | Pulse) -->
 <div class="section-tabs" id="section-tabs">
-  <button class="section-tab active" data-section="shipping" onclick="switchSection('shipping')">📦 Shipping</button>
+  <button class="section-tab active" data-section="analytics" onclick="switchSection('analytics')">◈ Analytics</button>
+  <button class="section-tab" data-section="shipping" onclick="switchSection('shipping')">📦 Shipping</button>
   <button class="section-tab" data-section="pulse" onclick="switchSection('pulse')">◎ Pulse</button>
   <button class="section-tab" data-section="verify" onclick="switchSection('verify')">✓ Verify</button>
 </div>
 
 <main id="main">
 
+
+  <!-- ═══════════════ ANALYTICS ═══════════════ -->
+  <div id="section-analytics" class="section active">
+    <div class="an-top">
+      <div>
+        <div class="an-heading">Command centre</div>
+        <div class="an-sub" id="an-updated">Loading live metrics…</div>
+      </div>
+      <div class="an-actions">
+        <select id="an-range" class="field field-sm an-range" onchange="loadAnalytics()">
+          <option value="1">Today</option>
+          <option value="7" selected>7 days</option>
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="loadAnalytics()" title="Refresh">↻</button>
+      </div>
+    </div>
+
+    <div class="an-kpi-grid" id="an-kpi-grid">
+      <div class="an-kpi skeleton"></div>
+      <div class="an-kpi skeleton"></div>
+      <div class="an-kpi skeleton"></div>
+      <div class="an-kpi skeleton"></div>
+    </div>
+
+    <div class="an-row">
+      <div class="card an-card">
+        <div class="card-head">Growth · new users</div>
+        <div class="an-chart-wrap" id="an-chart-users"><div class="loading">—</div></div>
+      </div>
+      <div class="card an-card">
+        <div class="card-head">Wallet volume (MP)</div>
+        <div class="an-chart-wrap" id="an-chart-wallet"><div class="loading">—</div></div>
+      </div>
+    </div>
+
+    <div class="an-split">
+      <div class="card an-card">
+        <div class="card-head">Pulse health</div>
+        <div id="an-pulse-health"><div class="loading">—</div></div>
+      </div>
+      <div class="card an-card">
+        <div class="card-head">Engagement snapshot</div>
+        <div id="an-engagement"><div class="loading">—</div></div>
+      </div>
+    </div>
+
+    <div class="card an-card">
+      <div class="card-head">Revenue &amp; money movement</div>
+      <div id="an-money"><div class="loading">—</div></div>
+    </div>
+
+    <div class="card an-card">
+      <div class="card-head">Ops queue</div>
+      <div id="an-ops"><div class="loading">—</div></div>
+    </div>
+
+    <div class="card an-card">
+      <div class="card-head">Recent wallet activity</div>
+      <div id="an-txns"><div class="loading">—</div></div>
+    </div>
+  </div>
+
   <!-- ═══════════════ SHIPPING ═══════════════ -->
-  <div id="section-shipping" class="section active">
+  <div id="section-shipping" class="section">
     <div class="sub-tabs" id="ship-tabs">
       <button class="sub-tab active" data-tab="pending" onclick="setShipTab('pending')">
         Pending <span class="count" id="count-pending">0</span>
