@@ -26,6 +26,7 @@
   <button class="section-tab active" data-section="analytics" onclick="switchSection('analytics')">◈ Analytics</button>
   <button class="section-tab" data-section="shipping" onclick="switchSection('shipping')">📦 Shipping</button>
   <button class="section-tab" data-section="pulse" onclick="switchSection('pulse')">◎ Pulse</button>
+  <button class="section-tab" data-section="moderation" onclick="switchSection('moderation')">🛡 Moderate</button>
   <button class="section-tab" data-section="verify" onclick="switchSection('verify')">✓ Verify</button>
 </div>
 
@@ -226,6 +227,44 @@
     </div>
   </div>
 
+
+
+  <!-- ═══════════════ MODERATION ═══════════════ -->
+  <div id="section-moderation" class="section">
+    <div class="sub-tabs" id="mod-tabs">
+      <button class="sub-tab active" data-tab="reports" onclick="setModTab('reports')">
+        Reports <span class="count" id="count-reports-open">0</span>
+      </button>
+      <button class="sub-tab" data-tab="users" onclick="setModTab('users')">Users</button>
+      <button class="sub-tab" data-tab="log" onclick="setModTab('log')">Audit log</button>
+    </div>
+
+    <div id="mod-reports" class="mod-pane active">
+      <div class="filter-row">
+        <select id="mod-report-status" class="field field-sm" onchange="loadModReports()">
+          <option value="open">Open</option>
+          <option value="reviewing">Reviewing</option>
+          <option value="actioned">Actioned</option>
+          <option value="dismissed">Dismissed</option>
+          <option value="">All</option>
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="loadModReports()">↻</button>
+      </div>
+      <div id="mod-reports-list"><div class="loading">Loading reports…</div></div>
+    </div>
+
+    <div id="mod-users" class="mod-pane">
+      <div class="filter-row" style="gap:8px">
+        <input id="mod-user-q" class="field" placeholder="Search username or user id" onkeydown="if(event.key==='Enter')searchModUsers()">
+        <button class="btn btn-primary btn-sm" onclick="searchModUsers()">Search</button>
+      </div>
+      <div id="mod-users-list"><div class="muted-center" style="padding:24px">Search a user to warn, suspend, flag, or deactivate.</div></div>
+    </div>
+
+    <div id="mod-log" class="mod-pane">
+      <div id="mod-log-list"><div class="loading">Loading…</div></div>
+    </div>
+  </div>
 
   <!-- ═══════════════ VERIFY / KYC ═══════════════ -->
   <div id="section-verify" class="section">
