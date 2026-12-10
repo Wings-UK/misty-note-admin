@@ -398,3 +398,45 @@ main { max-width: 960px; }
 .an-empty {
   padding: 28px 14px; text-align: center; color: var(--text3); font-size: 13px;
 }
+
+
+/* ══ MODERATION ══ */
+.mod-pane { display: none; }
+.mod-pane.active { display: block; }
+.mod-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 14px; margin-bottom: 10px;
+}
+.mod-card-top {
+  display: flex; justify-content: space-between; gap: 10px; align-items: flex-start;
+  margin-bottom: 8px;
+}
+.mod-title { font-size: 14px; font-weight: 800; color: var(--text); }
+.mod-meta { font-size: 12px; color: var(--text3); margin-top: 3px; line-height: 1.4; }
+.mod-badge {
+  font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 3px 8px; border-radius: 8px; background: rgba(251,191,36,0.15); color: #fbbf24;
+}
+.mod-badge.open { background: rgba(251,191,36,0.15); color: #fbbf24; }
+.mod-badge.actioned { background: rgba(52,211,153,0.12); color: #34d399; }
+.mod-badge.dismissed { background: rgba(255,255,255,0.06); color: var(--text3); }
+.mod-actions {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;
+}
+.mod-actions .btn { flex: 1 1 auto; min-width: 90px; height: 36px; font-size: 12px; padding: 0 10px; }
+.mod-user-row {
+  display: flex; gap: 12px; align-items: center; margin-bottom: 10px;
+}
+.mod-user-av {
+  width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: #222;
+}
+.mod-user-flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.mod-chip {
+  font-size: 10px; font-weight: 750; padding: 2px 7px; border-radius: 6px;
+  background: rgba(255,255,255,0.06); color: var(--text2);
+}
+.mod-chip.danger { background: rgba(251,113,133,0.15); color: #fb7185; }
+.mod-chip.warn { background: rgba(251,191,36,0.15); color: #fbbf24; }
+.mod-reason {
+  width: 100%; margin-top: 8px; margin-bottom: 4px;
+}
