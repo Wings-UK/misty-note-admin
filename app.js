@@ -99,6 +99,7 @@ function switchSection(name) {
   if (name === 'analytics') loadAnalytics();
   if (name === 'shipping') loadShipping();
   if (name === 'pulse') refreshPulse();
+  if (name === 'moderation') loadModeration();
   if (name === 'verify') loadVerify();
 }
 
@@ -1105,30 +1106,39 @@ async function loadAnalytics() {
   const updated = document.getElementById('an-updated');
   if (updated) updated.textContent = 'Refreshing · last ' + days + ' day' + (days > 1 ? 's' : '');
 
-  // Parallel-ish batches
-  const [
-    usersTotal,
-    usersPeriod,
-    usersToday,
-    verifiedActive,
-    postsPeriod,
-    msgsPeriod,
-    predsOpen,
-    stakesPending,
-  ] = await Promise.all([
-    anCount('users'),
-    anCount('users', function(q) { return q.gte('created_at', since); }),
-    anCount('users', function(q) { return q.gte('created_at', today); }),
-    anCount('users', function(q) { return q.eq('is_verified', true).gt('verified_until', new Date().toISOString()); }),
-    anCount('posts', function(q) { return q.gte('created_at', since); }),
-    anCount('messages', function(q) { return q.gte('created_at', since); }),
-    anCount('predictions', function(q) { return q.eq('status', 'open'); }),
-    anCount('prediction_stakes', function(q) { return q.eq('status', 'pending'); }),
-  ]);
-
-  // Fallback table names for posts
-  let postsN = postsPeriod;
-  if (postsN === null) postsN = await anCount('feed_posts', function(q) { return q.gte('created_at', since); });
+  // Fast path: one RPC for core counts (seconds, not minutes)
+  let usersTotal, usersPeriod, usersToday, verifiedActive, postsN, msgsPeriod, predsOpen, stakesPending;
+  let platform = null;
+  try {
+    const { data, error } = await sb.rpc('admin_platform_stats', { p_days: days });
+    if (error) throw error;
+    platform = data;
+  } catch (e) {
+    console.warn('[an] platform_stats', e.message || e);
+  }
+  if (platform) {
+    usersTotal = platform.users_total;
+    usersPeriod = platform.users_period;
+    usersToday = platform.users_today;
+    verifiedActive = platform.verified_active;
+    postsN = platform.posts_period;
+    msgsPeriod = platform.messages_period;
+    predsOpen = platform.preds_open;
+    stakesPending = platform.stakes_pending;
+  } else {
+    const batch = await Promise.all([
+      anCount('users'),
+      anCount('users', function(q) { return q.gte('created_at', since); }),
+      anCount('users', function(q) { return q.gte('created_at', today); }),
+      anCount('users', function(q) { return q.eq('is_verified', true).gt('verified_until', new Date().toISOString()); }),
+      anCount('posts', function(q) { return q.gte('created_at', since); }),
+      anCount('messages', function(q) { return q.gte('created_at', since); }),
+      anCount('predictions', function(q) { return q.eq('status', 'open'); }),
+      anCount('prediction_stakes', function(q) { return q.eq('status', 'pending'); }),
+    ]);
+    usersTotal = batch[0]; usersPeriod = batch[1]; usersToday = batch[2]; verifiedActive = batch[3];
+    postsN = batch[4]; msgsPeriod = batch[5]; predsOpen = batch[6]; stakesPending = batch[7];
+  }
 
   // Wallet analytics via security-definer RPC (reads all txns despite RLS)
   let walletAn = null;
@@ -1334,6 +1344,215 @@ async function loadAnalytics() {
   if (updated) {
     updated.textContent = 'Updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) +
       ' · range ' + days + 'd';
+  }
+}
+
+
+// ══════════════════════════════════════════════════════════
+// MODERATION (reports · users · audit)
+// ══════════════════════════════════════════════════════════
+let modTab = 'reports';
+
+function setModTab(tab) {
+  modTab = tab;
+  document.querySelectorAll('#mod-tabs .sub-tab').forEach(function(b) {
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  document.querySelectorAll('.mod-pane').forEach(function(p) {
+    p.classList.toggle('active', p.id === 'mod-' + tab);
+  });
+  if (tab === 'reports') loadModReports();
+  if (tab === 'log') loadModLog();
+}
+
+function loadModeration() {
+  setModTab(modTab || 'reports');
+  loadModReports();
+}
+
+async function loadModReports() {
+  const list = document.getElementById('mod-reports-list');
+  const statusEl = document.getElementById('mod-report-status');
+  const status = statusEl ? statusEl.value : 'open';
+  if (list) list.innerHTML = '<div class="loading">Loading reports…</div>';
+  try {
+    const { data, error } = await sb.rpc('admin_list_reports', {
+      p_status: status || null,
+      p_limit: 50,
+    });
+    if (error) throw error;
+    const rows = data || [];
+    if (status === 'open' || !status) {
+      const openCount = rows.filter(function(r) { return r.status === 'open'; }).length;
+      const el = document.getElementById('count-reports-open');
+      if (el) el.textContent = String(status === 'open' ? rows.length : openCount);
+    }
+    if (!rows.length) {
+      list.innerHTML = '<div class="an-empty">No reports in this queue</div>';
+      return;
+    }
+    list.innerHTML = rows.map(function(r) {
+      const when = r.created_at ? new Date(r.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      const who = r.reported_username ? '@' + r.reported_username : (r.reported_user_id || '—');
+      const by = r.reporter_username ? '@' + r.reporter_username : 'someone';
+      return (
+        '<div class="mod-card">' +
+          '<div class="mod-card-top">' +
+            '<div>' +
+              '<div class="mod-title">' + esc(r.target_type || 'report') + ' · ' + esc(who) + '</div>' +
+              '<div class="mod-meta">By ' + esc(by) + ' · ' + esc(when) +
+                (r.reason ? '<br>Reason: ' + esc(r.reason) : '') +
+                (r.details ? '<br>' + esc(String(r.details).slice(0, 160)) : '') +
+                (r.target_id ? '<br>ID: ' + esc(String(r.target_id).slice(0, 8)) + '…' : '') +
+              '</div>' +
+            '</div>' +
+            '<span class="mod-badge ' + esc(r.status || '') + '">' + esc(r.status || '') + '</span>' +
+          '</div>' +
+          (r.status === 'open' || r.status === 'reviewing' ? (
+            '<input class="field mod-reason" id="note-' + r.id + '" placeholder="Admin note (optional)">' +
+            '<div class="mod-actions">' +
+              '<button class="btn btn-ghost" onclick="modResolve(\'' + r.id + '\',\'dismissed\',null)">Dismiss</button>' +
+              '<button class="btn btn-ghost" onclick="modResolve(\'' + r.id + '\',\'actioned\',\'hide_post\')">Hide post</button>' +
+              '<button class="btn btn-danger" onclick="modResolve(\'' + r.id + '\',\'actioned\',\'delete_post\')">Delete post</button>' +
+              '<button class="btn btn-ghost" onclick="modResolve(\'' + r.id + '\',\'actioned\',\'warn\')">Warn user</button>' +
+              '<button class="btn btn-danger" onclick="modResolve(\'' + r.id + '\',\'actioned\',\'suspend_7\')">Suspend 7d</button>' +
+            '</div>'
+          ) : (r.admin_note ? '<div class="mod-meta">Note: ' + esc(r.admin_note) + '</div>' : '')) +
+        '</div>'
+      );
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="an-empty">Reports unavailable — run admin_moderation.sql<br>' + esc(e.message || e) + '</div>';
+  }
+}
+
+async function modResolve(id, status, also) {
+  const noteEl = document.getElementById('note-' + id);
+  const note = noteEl ? noteEl.value.trim() : '';
+  try {
+    const { error } = await sb.rpc('admin_resolve_report', {
+      p_report_id: id,
+      p_status: status,
+      p_admin_note: note || null,
+      p_also_action: also,
+    });
+    if (error) throw error;
+    toast('Report updated');
+    loadModReports();
+  } catch (e) {
+    toast(e.message || 'Failed', 'error');
+  }
+}
+
+async function searchModUsers() {
+  const q = (document.getElementById('mod-user-q') || {}).value || '';
+  const list = document.getElementById('mod-users-list');
+  list.innerHTML = '<div class="loading">Searching…</div>';
+  try {
+    const { data, error } = await sb.rpc('admin_search_users', { p_query: q, p_limit: 30 });
+    if (error) throw error;
+    const rows = data || [];
+    if (!rows.length) {
+      list.innerHTML = '<div class="an-empty">No users found</div>';
+      return;
+    }
+    list.innerHTML = rows.map(function(u) {
+      const chips = [];
+      if (u.is_suspended) chips.push('<span class="mod-chip danger">Suspended</span>');
+      if (u.is_deactivated) chips.push('<span class="mod-chip danger">Deactivated</span>');
+      if (u.is_flagged) chips.push('<span class="mod-chip warn">Flagged</span>');
+      if (u.warn_count) chips.push('<span class="mod-chip warn">Warns ' + u.warn_count + '</span>');
+      if (u.is_verified) chips.push('<span class="mod-chip">Verified</span>');
+      const av = u.avatar || '';
+      return (
+        '<div class="mod-card" id="user-card-' + u.id + '">' +
+          '<div class="mod-user-row">' +
+            '<img class="mod-user-av" src="' + esc(av) + '" onerror="this.style.opacity=0.3">' +
+            '<div style="min-width:0;flex:1">' +
+              '<div class="mod-title">@' + esc(u.username || 'user') + '</div>' +
+              '<div class="mod-meta">' + esc(String(u.id).slice(0, 8)) + '…' +
+                (u.suspension_reason ? '<br>' + esc(u.suspension_reason) : '') +
+              '</div>' +
+              '<div class="mod-user-flags">' + chips.join('') + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<input class="field mod-reason" id="ureason-' + u.id + '" placeholder="Reason (required for most actions)">' +
+          '<div class="mod-actions">' +
+            '<button class="btn btn-ghost" onclick="modUserAct(\'warn\',\'' + u.id + '\')">Warn</button>' +
+            '<button class="btn btn-ghost" onclick="modUserAct(\'flag\',\'' + u.id + '\')">Flag</button>' +
+            '<button class="btn btn-ghost" onclick="modUserAct(\'suspend1\',\'' + u.id + '\')">Suspend 1d</button>' +
+            '<button class="btn btn-ghost" onclick="modUserAct(\'suspend7\',\'' + u.id + '\')">Suspend 7d</button>' +
+            '<button class="btn btn-danger" onclick="modUserAct(\'suspend0\',\'' + u.id + '\')">Suspend permanent</button>' +
+            '<button class="btn btn-ghost" onclick="modUserAct(\'unsuspend\',\'' + u.id + '\')">Unsuspend</button>' +
+            '<button class="btn btn-danger" onclick="modUserAct(\'deactivate\',\'' + u.id + '\')">Deactivate</button>' +
+            '<button class="btn btn-primary" onclick="modUserAct(\'reactivate\',\'' + u.id + '\')">Reactivate</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="an-empty">' + esc(e.message || e) + '</div>';
+  }
+}
+
+async function modUserAct(act, userId) {
+  const reasonEl = document.getElementById('ureason-' + userId);
+  const reason = reasonEl ? reasonEl.value.trim() : '';
+  try {
+    let error = null;
+    if (act === 'warn') {
+      if (!reason) return toast('Add a warning message', 'error');
+      ({ error } = await sb.rpc('admin_warn_user', { p_user_id: userId, p_message: reason }));
+    } else if (act === 'flag') {
+      ({ error } = await sb.rpc('admin_flag_user', { p_user_id: userId, p_reason: reason || 'Flagged', p_flagged: true }));
+    } else if (act === 'suspend1') {
+      ({ error } = await sb.rpc('admin_suspend_user', { p_user_id: userId, p_days: 1, p_reason: reason || 'Suspended 1 day' }));
+    } else if (act === 'suspend7') {
+      ({ error } = await sb.rpc('admin_suspend_user', { p_user_id: userId, p_days: 7, p_reason: reason || 'Suspended 7 days' }));
+    } else if (act === 'suspend0') {
+      ({ error } = await sb.rpc('admin_suspend_user', { p_user_id: userId, p_days: 0, p_reason: reason || 'Permanent suspension' }));
+    } else if (act === 'unsuspend') {
+      ({ error } = await sb.rpc('admin_unsuspend_user', { p_user_id: userId, p_reason: reason || 'Unsuspended' }));
+    } else if (act === 'deactivate') {
+      ({ error } = await sb.rpc('admin_deactivate_user', { p_user_id: userId, p_reason: reason || 'Deactivated' }));
+    } else if (act === 'reactivate') {
+      ({ error } = await sb.rpc('admin_reactivate_user', { p_user_id: userId, p_reason: reason || 'Reactivated' }));
+    }
+    if (error) throw error;
+    toast('Action applied');
+    searchModUsers();
+  } catch (e) {
+    toast(e.message || 'Failed', 'error');
+  }
+}
+
+async function loadModLog() {
+  const list = document.getElementById('mod-log-list');
+  list.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    const { data, error } = await sb.rpc('admin_moderation_log', { p_limit: 50 });
+    if (error) throw error;
+    const rows = data || [];
+    if (!rows.length) {
+      list.innerHTML = '<div class="an-empty">No moderation actions yet</div>';
+      return;
+    }
+    list.innerHTML = rows.map(function(m) {
+      const when = m.created_at ? new Date(m.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      return (
+        '<div class="an-txn">' +
+          '<div class="an-txn-left">' +
+            '<div class="an-txn-type">' + esc(m.action) + ' · ' + esc(m.target_type) + '</div>' +
+            '<div class="an-txn-meta">' + esc(when) +
+              (m.admin_username ? ' · @' + esc(m.admin_username) : '') +
+              (m.reason ? ' · ' + esc(String(m.reason).slice(0, 60)) : '') +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="an-empty">' + esc(e.message || e) + '</div>';
   }
 }
 
